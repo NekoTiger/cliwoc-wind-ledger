@@ -1,0 +1,12 @@
+# 原始数据(约 100MB, 可由 fetch_cliwoc.py 重新下载)
+data/raw/
+*.tsv
+*.gpkg
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 临时
+*.tmp
+web/_c.js

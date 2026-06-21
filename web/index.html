@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>风之账本 · 大航海时代航海日志（Leaflet + WebGL）</title>
+<link rel="stylesheet" href="lib/leaflet.css">
+<!-- 顶点着色器(课程 12 章思路:墨卡托像素 × u_matrix) -->
+<script id="vshader" type="x-shader/x-vertex">
+  uniform mat4 u_matrix; uniform float u_size;
+  attribute vec2 a_vertex; attribute vec3 a_color; varying vec3 v_color;
+  void main(){ gl_PointSize=u_size; gl_Position=u_matrix*vec4(a_vertex,0.0,1.0); v_color=a_color; }
+</script>
+<!-- 片元着色器(柔边圆点 + 顶点色按国籍着色) -->
+<script id="fshader" type="x-shader/x-fragment">
+  precision mediump float; varying vec3 v_color;
+  void main(){ vec2 m=gl_PointCoord-vec2(0.5); float d=0.5-length(m);
+    if(d<=0.0) discard; float a=min(d/0.2,1.0); gl_FragColor=vec4(v_color,0.85*a); }
+</script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#0b0f17;color:#cfe0f5;font-family:system-ui,"Microsoft YaHei",sans-serif}
+  #map{position:absolute;inset:0;background:#0b0f17}
+  #gl{position:absolute;inset:0;z-index:450;pointer-events:none}
+  .leaflet-container{background:#0b0f17}
+  .title{position:fixed;top:16px;left:20px;z-index:1000;pointer-events:none}
+  .title h1{font-size:21px;letter-spacing:3px;color:#eaf2ff;text-shadow:0 2px 10px #000}
+  .title .sub{font-size:12px;color:#7d93b8;margin-top:3px}
+  .panel{position:fixed;z-index:1000;background:rgba(9,16,30,.9);border:1px solid #1d2c4a;
+    border-radius:12px;backdrop-filter:blur(6px)}
+  #ctrl{top:16px;right:16px;width:258px;padding:14px 16px;font-size:13px}
+  #ctrl h3{font-size:12px;color:#7d93b8;letter-spacing:1px;margin:0 0 8px}
+  .row{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  input[type=range]{width:100%;accent-color:#e0b24a}
+  .yearval{font-variant-numeric:tabular-nums;color:#e0b24a;font-weight:bold;font-size:16px}
+  .nat{display:flex;align-items:center;gap:7px;cursor:pointer;padding:3px 0;color:#aab8d4;font-size:12.5px}
+  .nat i{width:18px;height:10px;border-radius:2px;flex:none}
+  .nat.off{opacity:.32;text-decoration:line-through}
+  .btn{background:#16243f;border:1px solid #2a3c60;color:#cfe0f5;border-radius:7px;padding:6px 10px;cursor:pointer;font-size:12px}
+  .btn:hover{border-color:#e0b24a;color:#e0b24a}
+  #detail{bottom:16px;right:16px;width:320px;max-height:55vh;overflow-y:auto;padding:15px 17px;display:none}
+  #detail .dn{font-size:17px;font-weight:bold;color:#eaf2ff}
+  #detail .dtag{display:inline-block;margin:8px 6px 6px 0;font-size:11px;padding:2px 9px;border-radius:12px;
+    background:#16243f;border:1px solid #2a3c60;color:#9fb4d8}
+  #detail .od{margin-top:10px;font-size:13px;color:#bccbe6}#detail .od b{color:#e0b24a}
+  #detail .wx{margin-top:10px;font-size:12px;color:#8aa;border-top:1px solid #1d2c4a;padding-top:9px}
+  .close{float:right;cursor:pointer;color:#6a7da0}.close:hover{color:#e0b24a}
+  #stats{position:fixed;bottom:16px;left:20px;font-size:12px;color:#7d93b8;z-index:1000}#stats b{color:#cfe0f5}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<canvas id="gl"></canvas>
+<div class="title"><h1>风之账本</h1><div class="sub">CLIWOC · 大航海时代航海日志 · Leaflet + WebGL 海量航点</div></div>
+<div class="panel" id="ctrl">
+  <h3>时间轴 · 起航年份 ≤</h3>
+  <div class="row"><span class="yearval" id="yearVal">1854</span></div>
+  <input type="range" id="yearSlider" min="1662" max="1854" value="1854" step="1">
+  <div class="row"><button class="btn" id="btnPlay">▶ 播放历史</button><button class="btn" id="btnAll">全部显示</button></div>
+  <h3 style="margin-top:4px">国籍（点击筛选）</h3>
+  <div id="natList"></div>
+</div>
+<div class="panel" id="detail"></div>
+<div id="stats"></div>
+
+<script src="lib/leaflet.js"></script>
+<script src="data.js"></script>
+<script>
+"use strict";
+const VOY=window.CLIWOC.voyages, META=window.CLIWOC.meta;
+const NAT_COLOR={BRITISH:[0.32,0.62,1.0],DUTCH:[1.0,0.56,0.2],SPANISH:[1.0,0.34,0.34],
+  FRENCH:[0.93,0.93,0.96],SWEDISH:[0.42,0.9,0.66],HAMBURG:[0.85,0.68,0.3],
+  AMERICAN:[0.66,0.46,0.92],DANISH:[0.33,0.83,0.92],Unknown:[0.5,0.58,0.72]};
+const natRGB=n=>NAT_COLOR[n]||NAT_COLOR.Unknown;
+const hidden=new Set();
+const $=id=>document.getElementById(id);
+
+// ── 扁平化所有航点 ──
+function ll2merc(lat,lon){const p=Math.PI/180,s=Math.sin(lat*p);
+  return [((lon+180)/360)*256, (0.5-Math.log((1+s)/(1-s))/(Math.PI*4))*256];}
+const NP=META.n_points;
+const F_lat=new Float32Array(NP),F_lon=new Float32Array(NP),F_mx=new Float32Array(NP),F_my=new Float32Array(NP);
+const F_r=new Float32Array(NP),F_g=new Float32Array(NP),F_b=new Float32Array(NP);
+const F_yr=new Int16Array(NP),F_v=new Int32Array(NP);
+let np=0;
+for(let vi=0;vi<VOY.length;vi++){const v=VOY[vi],c=natRGB(v.nat);
+  for(const pt of v.pts){const lon=pt[0],lat=pt[1];const m=ll2merc(lat,lon);
+    F_lat[np]=lat;F_lon[np]=lon;F_mx[np]=m[0];F_my[np]=m[1];
+    F_r[np]=c[0];F_g[np]=c[1];F_b[np]=c[2];F_yr[np]=pt[2]===-999?0:pt[2];F_v[np]=vi;np++;}}
+
+// ── ① UI 先建(永远显示) ──
+$('natList').innerHTML=META.nationalities.map(([n,c])=>{
+  const rgb=natRGB(n).map(x=>Math.round(x*255)).join(',');
+  return `<div class="nat" data-n="${n}"><i style="background:rgb(${rgb})"></i>${n} (${c})</div>`;}).join("");
+document.querySelectorAll('.nat').forEach(d=>d.onclick=()=>{const n=d.dataset.n;
+  hidden.has(n)?hidden.delete(n):hidden.add(n);d.classList.toggle('off');rebuild();});
+const ys=$('yearSlider'),yv=$('yearVal');
+ys.addEventListener('input',()=>{yv.textContent=ys.value;rebuild();});
+$('btnAll').onclick=()=>{ys.value=1854;yv.textContent=1854;rebuild();};
+let playing=false,timer=null;
+$('btnPlay').onclick=function(){playing=!playing;this.textContent=playing?"⏸ 暂停":"▶ 播放历史";
+  if(playing){if(+ys.value>=1854){ys.value=1662;}
+    timer=setInterval(()=>{let y=+ys.value+1;if(y>1854){y=1854;clearInterval(timer);playing=false;$('btnPlay').textContent="▶ 播放历史";}
+      ys.value=y;yv.textContent=y;rebuild();},120);}else clearInterval(timer);};
+function setStats(shown){$('stats').innerHTML=
+  `数据源 CLIWOC 2.1 · 航点 <b>${shown.toLocaleString()}</b>/${np.toLocaleString()} · 航次 ${VOY.length} · 年份≤${ys.value}`;}
+setStats(np);
+
+// ── ② Leaflet 暗色底图 ──
+const map=L.map('map',{worldCopyJump:true}).setView([28,-32],3);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+  {subdomains:'abcd',maxZoom:8,attribution:'© OpenStreetMap © CARTO'}).addTo(map);
+
+// ── ③ 自管理 WebGL 覆盖画布(替代不兼容的 L.CanvasOverlay,方法等价) ──
+var gl=null,prog=null,vBuf=null,u_mat,u_size,a_vert,a_col,drawCount=0,glReady=false;
+const cv=$('gl'),pm=new Float32Array(16),mm=new Float32Array(16);
+function sizeCanvas(){const s=map.getSize();cv.width=s.x;cv.height=s.y;}
+try{
+  sizeCanvas();
+  gl=cv.getContext('webgl',{antialias:true,premultipliedAlpha:false})||cv.getContext('experimental-webgl');
+  if(!gl) throw new Error('浏览器不支持 WebGL');
+  const mk=(t,id)=>{const s=gl.createShader(t);gl.shaderSource(s,$(id).text);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error('着色器:'+gl.getShaderInfoLog(s));return s;};
+  prog=gl.createProgram();gl.attachShader(prog,mk(gl.VERTEX_SHADER,'vshader'));
+  gl.attachShader(prog,mk(gl.FRAGMENT_SHADER,'fshader'));gl.linkProgram(prog);gl.useProgram(prog);
+  gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.enable(gl.BLEND);
+  u_mat=gl.getUniformLocation(prog,'u_matrix');u_size=gl.getUniformLocation(prog,'u_size');
+  a_vert=gl.getAttribLocation(prog,'a_vertex');a_col=gl.getAttribLocation(prog,'a_color');
+  vBuf=gl.createBuffer();glReady=true;
+  rebuild();
+}catch(err){$('stats').innerHTML='<b style="color:#e25555">WebGL 初始化失败：'+err.message+'</b>';}
+
+function rebuild(){            // 按筛选重建顶点缓冲([mx,my,r,g,b])
+  if(!glReady) return;
+  const maxY=+ys.value, arr=[];let shown=0;
+  for(let i=0;i<np;i++){const v=VOY[F_v[i]];
+    if(hidden.has(v.nat))continue; if(F_yr[i]>0&&F_yr[i]>maxY)continue;
+    arr.push(F_mx[i],F_my[i],F_r[i],F_g[i],F_b[i]);shown++;}
+  drawCount=shown;
+  gl.bindBuffer(gl.ARRAY_BUFFER,vBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(arr),gl.STATIC_DRAW);
+  setStats(shown);draw();
+}
+function draw(){              // 平移/缩放只重算矩阵(缓冲静态)
+  if(!glReady) return;
+  gl.viewport(0,0,cv.width,cv.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+  pm.set([2/cv.width,0,0,0, 0,-2/cv.height,0,0, 0,0,0,0, -1,1,0,1]);mm.set(pm);
+  const b=map.getBounds(),o=ll2merc(b.getNorth(),b.getWest()),s=Math.pow(2,map.getZoom());
+  mm[0]*=s;mm[1]*=s;mm[4]*=s;mm[5]*=s; mm[12]+=mm[0]*(-o[0])+mm[4]*(-o[1]);mm[13]+=mm[1]*(-o[0])+mm[5]*(-o[1]);
+  gl.uniformMatrix4fv(u_mat,false,mm);gl.uniform1f(u_size,Math.max(map.getZoom()*1.4,2.5));
+  gl.bindBuffer(gl.ARRAY_BUFFER,vBuf);
+  gl.vertexAttribPointer(a_vert,2,gl.FLOAT,false,20,0);gl.enableVertexAttribArray(a_vert);
+  gl.vertexAttribPointer(a_col,3,gl.FLOAT,false,20,8);gl.enableVertexAttribArray(a_col);
+  if(drawCount>0) gl.drawArrays(gl.POINTS,0,drawCount);
+}
+map.on('move zoom moveend zoomend',draw);
+addEventListener('resize',()=>{sizeCanvas();draw();});
+
+// ── 点击:最近可见航点 → 档案 ──
+map.on('click',e=>{const maxY=+ys.value,la=e.latlng.lat,lo=e.latlng.lng;let best=-1,bd=1e9;
+  for(let i=0;i<np;i++){const v=VOY[F_v[i]];if(hidden.has(v.nat))continue;if(F_yr[i]>0&&F_yr[i]>maxY)continue;
+    const dl=F_lat[i]-la,dn=F_lon[i]-lo,d=dl*dl+dn*dn;if(d<bd){bd=d;best=i;}}
+  if(best>=0&&bd<25) showDetail(VOY[F_v[best]]);});
+function mean(a){return a.length?a.reduce((x,y)=>x+y,0)/a.length:null;}
+function showDetail(v){
+  const temps=v.pts.map(p=>p[5]).filter(x=>x!==-999),winds=v.pts.map(p=>p[4]).filter(x=>x!==-999);
+  const at=mean(temps),wf=mean(winds),tag=(t,x)=>x?`<span class="dtag">${t}：${x}</span>`:"";
+  $('detail').innerHTML=`<span class="close" onclick="document.getElementById('detail').style.display='none'">✕</span>
+    <div class="dn">${v.ship}</div>
+    <div>${tag("国籍",v.nat)}${tag("船型",v.type)}${tag("年代",v.y0?(v.y0+(v.y1&&v.y1!==v.y0?"–"+v.y1:"")):"")}${tag("船长",v.cap)}</div>
+    ${(v.from||v.to)?`<div class="od">航线　<b>${v.from||"?"}</b> → <b>${v.to||"?"}</b></div>`:""}
+    <div class="wx">航点 ${v.pts.length} 个　${at!=null?`平均气温 <b style="color:#e0b24a">${at.toFixed(1)}°C</b>　`:""}${wf!=null?`平均风力 <b style="color:#e0b24a">${wf.toFixed(1)} m/s</b>`:""}${(at==null&&wf==null)?"无气象记录":""}</div>`;
+  $('detail').style.display='block';}
+</script>
+</body>
+</html>
