@@ -46,6 +46,9 @@
   #detail .wx{margin-top:10px;font-size:12px;color:#8aa;border-top:1px solid #1d2c4a;padding-top:9px}
   .close{float:right;cursor:pointer;color:#6a7da0}.close:hover{color:#e0b24a}
   #stats{position:fixed;bottom:16px;left:20px;font-size:12px;color:#7d93b8;z-index:1000}#stats b{color:#cfe0f5}
+  #pcpPanel{display:none;left:16px;right:380px;bottom:16px;height:248px;padding:8px 10px 6px;z-index:1001}
+  #pcp{width:100%;height:100%}
+  @media(max-width:900px){#pcpPanel{right:16px}}
 </style>
 </head>
 <body>
@@ -57,13 +60,17 @@
   <div class="row"><span class="yearval" id="yearVal">1854</span></div>
   <input type="range" id="yearSlider" min="1662" max="1854" value="1854" step="1">
   <div class="row"><button class="btn" id="btnPlay">▶ 播放历史</button><button class="btn" id="btnAll">全部显示</button></div>
+  <div class="row"><button class="btn" id="btnPCP" style="width:100%">📊 多维视图(平行坐标)</button></div>
   <h3 style="margin-top:4px">国籍（点击筛选）</h3>
   <div id="natList"></div>
 </div>
+<div class="panel" id="pcpPanel"><span class="close" id="pcpClose" style="position:absolute;top:8px;right:14px;z-index:2">✕</span>
+  <div id="pcp"></div></div>
 <div class="panel" id="detail"></div>
 <div id="stats"></div>
 
 <script src="lib/leaflet.js"></script>
+<script src="lib/echarts.min.js"></script>
 <script src="data.js"></script>
 <script>
 "use strict";
@@ -139,6 +146,7 @@ function rebuild(){            // 按筛选重建顶点缓冲([mx,my,r,g,b])
   drawCount=shown;
   gl.bindBuffer(gl.ARRAY_BUFFER,vBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(arr),gl.STATIC_DRAW);
   setStats(shown);draw();
+  if(typeof buildPCP==='function') buildPCP();      // 平行坐标随筛选联动(跨维)
 }
 function draw(){              // 平移/缩放只重算矩阵(缓冲静态)
   if(!glReady) return;
@@ -161,6 +169,44 @@ map.on('click',e=>{const maxY=+ys.value,la=e.latlng.lat,lo=e.latlng.lng;let best
     const dl=F_lat[i]-la,dn=F_lon[i]-lo,d=dl*dl+dn*dn;if(d<bd){bd=d;best=i;}}
   if(best>=0&&bd<25) showDetail(VOY[F_v[best]]);});
 function mean(a){return a.length?a.reduce((x,y)=>x+y,0)/a.length:null;}
+
+// ── 平行坐标(课程第13章方法:ECharts type:'parallel'),按航次聚合多维特征,与地图筛选联动 ──
+const natHex=n=>'#'+natRGB(n).map(x=>Math.round(x*255).toString(16).padStart(2,'0')).join('');
+// 每航次聚合:[年代, 平均气温, 平均风力, 航点数] + 国籍;仅保留有气温记录的航次(气候叙事)
+const VAGG=[];
+for(const v of VOY){
+  const temps=v.pts.map(p=>p[5]).filter(x=>x!==-999), winds=v.pts.map(p=>p[4]).filter(x=>x!==-999);
+  if(v.y0==null || !temps.length) continue;
+  VAGG.push({nat:v.nat, ship:v.ship,
+    val:[v.y0, +mean(temps).toFixed(1), winds.length?+mean(winds).toFixed(1):null, v.pts.length]});
+}
+var pcpChart=null, pcpOpen=false;     // var:rebuild() 早于本段执行,避免 TDZ
+function buildPCP(){
+  if(!pcpOpen) return;
+  if(!pcpChart) pcpChart=echarts.init($('pcp'));
+  const maxY=+ys.value;
+  const nats=[...new Set(VAGG.map(d=>d.nat))].filter(n=>!hidden.has(n));
+  const series=nats.map(n=>({name:n,type:'parallel',lineStyle:{width:1,opacity:0.4,color:natHex(n)},
+    emphasis:{lineStyle:{width:3,opacity:1}},
+    data:VAGG.filter(d=>d.nat===n && d.val[0]<=maxY).map(d=>({name:d.ship,value:d.val}))}));
+  pcpChart.setOption({
+    backgroundColor:'transparent',
+    legend:{data:nats,top:4,textStyle:{color:'#9fb4d8',fontSize:11},itemWidth:14},
+    tooltip:{trigger:'item',formatter:p=>`<b>${p.name}</b><br/>${p.seriesName}<br/>年代:${p.value[0]} 气温:${p.value[1]}°C 风力:${p.value[2]??'—'} 航点:${p.value[3]}`},
+    parallelAxis:[
+      {dim:0,name:'起航年代',nameTextStyle:{color:'#aab8d4'}},
+      {dim:1,name:'平均气温°C',nameTextStyle:{color:'#aab8d4'}},
+      {dim:2,name:'平均风力 m/s',nameTextStyle:{color:'#aab8d4'}},
+      {dim:3,name:'航点数',nameTextStyle:{color:'#aab8d4'}}],
+    parallel:{left:50,right:90,top:38,bottom:24,
+      parallelAxisDefault:{axisLine:{lineStyle:{color:'#5a6f90'}},axisLabel:{color:'#8aa'},
+        nameTextStyle:{color:'#aab8d4',fontSize:11}}},
+    series});
+}
+$('btnPCP').onclick=()=>{pcpOpen=!pcpOpen;$('pcpPanel').style.display=pcpOpen?'block':'none';
+  if(pcpOpen){buildPCP();setTimeout(()=>pcpChart&&pcpChart.resize(),30);}};
+$('pcpClose').onclick=()=>{pcpOpen=false;$('pcpPanel').style.display='none';};
+
 function showDetail(v){
   const temps=v.pts.map(p=>p[5]).filter(x=>x!==-999),winds=v.pts.map(p=>p[4]).filter(x=>x!==-999);
   const at=mean(temps),wf=mean(winds),tag=(t,x)=>x?`<span class="dtag">${t}：${x}</span>`:"";
