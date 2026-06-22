@@ -15,12 +15,13 @@
 <script id="fshader" type="x-shader/x-fragment">
   precision mediump float; varying vec3 v_color;
   void main(){ vec2 m=gl_PointCoord-vec2(0.5); float d=0.5-length(m);
-    if(d<=0.0) discard; float a=min(d/0.2,1.0); gl_FragColor=vec4(v_color,0.85*a); }
+    if(d<=0.0) discard; float a=min(d/0.2,1.0); gl_FragColor=vec4(v_color,0.55*a); }
 </script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%;background:#0b0f17;color:#cfe0f5;font-family:system-ui,"Microsoft YaHei",sans-serif}
   #map{position:absolute;inset:0;background:#0b0f17}
+  .leaflet-tile{filter:brightness(1.85) contrast(0.92)}   /* 提亮暗色底图,海岸/标注更清晰 */
   #gl{position:absolute;inset:0;z-index:450;pointer-events:none}
   .leaflet-container{background:#0b0f17}
   .title{position:fixed;top:16px;left:20px;z-index:1000;pointer-events:none}
@@ -130,7 +131,7 @@ try{
     if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error('着色器:'+gl.getShaderInfoLog(s));return s;};
   prog=gl.createProgram();gl.attachShader(prog,mk(gl.VERTEX_SHADER,'vshader'));
   gl.attachShader(prog,mk(gl.FRAGMENT_SHADER,'fshader'));gl.linkProgram(prog);gl.useProgram(prog);
-  gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.enable(gl.BLEND);   // 普通混合:密集处不过曝发白
   u_mat=gl.getUniformLocation(prog,'u_matrix');u_size=gl.getUniformLocation(prog,'u_size');
   a_vert=gl.getAttribLocation(prog,'a_vertex');a_col=gl.getAttribLocation(prog,'a_color');
   vBuf=gl.createBuffer();glReady=true;
@@ -154,7 +155,7 @@ function draw(){              // 平移/缩放只重算矩阵(缓冲静态)
   pm.set([2/cv.width,0,0,0, 0,-2/cv.height,0,0, 0,0,0,0, -1,1,0,1]);mm.set(pm);
   const b=map.getBounds(),o=ll2merc(b.getNorth(),b.getWest()),s=Math.pow(2,map.getZoom());
   mm[0]*=s;mm[1]*=s;mm[4]*=s;mm[5]*=s; mm[12]+=mm[0]*(-o[0])+mm[4]*(-o[1]);mm[13]+=mm[1]*(-o[0])+mm[5]*(-o[1]);
-  gl.uniformMatrix4fv(u_mat,false,mm);gl.uniform1f(u_size,Math.max(map.getZoom()*1.4,2.5));
+  gl.uniformMatrix4fv(u_mat,false,mm);gl.uniform1f(u_size,Math.max(map.getZoom()*1.1,2.0));
   gl.bindBuffer(gl.ARRAY_BUFFER,vBuf);
   gl.vertexAttribPointer(a_vert,2,gl.FLOAT,false,20,0);gl.enableVertexAttribArray(a_vert);
   gl.vertexAttribPointer(a_col,3,gl.FLOAT,false,20,8);gl.enableVertexAttribArray(a_col);
